@@ -89,6 +89,159 @@ flowchart LR
 
 ダッシュボードの閲覧は誰でもできる一方、CMS の編集には管理者権限（契約管理者）が必要です。他社の FAQ・質問を ID で指定しても、存在しないものとして 404 を返します。
 
+## データベース
+
+本番は Cloud SQL for PostgreSQL（Terraform で作成、内部 IP のみ）、ローカルとテストは SQLite です。テーブルは SQLAlchemy で定義しているので（`api/app/db.py`）、どちらでも同じコードで動きます。日時は ISO 8601 の文字列で持ちます。
+
+`companies`（契約企業）を中心に、ほぼすべてのテーブルが `company_code` でつながります。API は Firebase のカスタムクレームから取り出した会社コードで必ず絞り込むので、他社の行には届きません。
+
+### 契約・利用者
+
+```mermaid
+erDiagram
+    tenants ||--o{ companies : "所属"
+    tenants ||--o{ users : "所属"
+    companies ||--o{ users : "所属"
+    users ||--o{ user_roles : ""
+    roles ||--o{ user_roles : ""
+    companies ||--o{ user_roles : "会社ごとのロール"
+    companies ||--o| licenses : "契約（1社1件）"
+    plan_catalog ||--o{ licenses : "プラン"
+    companies ||--o{ invoices : "請求"
+    companies ||--o{ credits : "クレジット付与"
+    companies ||--o{ cost_usage_daily : "日次の利用量"
+    companies ||--o{ onboarding_steps : "導入ステップ"
+    companies ||--o{ cancellation_requests : "解約申し込み"
+
+    tenants {
+        text tenant_code PK
+    }
+    companies {
+        text company_code PK
+        text tenant_code FK
+        text country_code
+    }
+    users {
+        text user_code PK
+        text company_code FK
+        text email UK
+    }
+    roles {
+        text role_code PK
+    }
+    user_roles {
+        text user_code PK,FK
+        text role_code PK,FK
+        text company_code PK,FK
+    }
+    plan_catalog {
+        text plan_tier PK
+        int default_concurrent_limit
+    }
+    licenses {
+        int license_id PK
+        text company_code FK,UK
+        text plan_tier FK
+        text billing_model "subscription / metered"
+        float per_call_fee
+        int concurrent_call_limit
+    }
+    invoices {
+        text invoice_id PK
+        text company_code FK
+        float total_amount
+    }
+    credits {
+        int credit_id PK
+        text company_code FK
+        float amount
+    }
+    cost_usage_daily {
+        int usage_id PK
+        text company_code FK
+        text cost_type
+    }
+    onboarding_steps {
+        int step_id PK
+        text company_code FK
+    }
+    cancellation_requests {
+        int request_id PK
+        text company_code FK
+        text requested_by "Firebase uid"
+    }
+```
+
+### 通話・FAQ（CMS）・サポート
+
+```mermaid
+erDiagram
+    companies ||--o{ calls : "通話"
+    inquiry_categories ||--o{ calls : "主な問い合わせ分類"
+    calls ||--o{ escalations : "人への引き継ぎ"
+    calls ||--o| manual_call_records : "人が受けた通話の入力"
+    calls ||--o{ unanswered_questions : "答えられなかった質問"
+    companies ||--o{ faq_entries : "FAQ"
+    inquiry_categories ||--o{ faq_entries : "分類"
+    faq_entries ||--o{ faq_questions : "質問の言い換え"
+    faq_entries |o--o{ manual_call_records : "使ったFAQ"
+    companies ||--o| response_settings : "応答設定"
+    companies ||--o{ support_cases : "サポート案件"
+    inquiry_categories ||--o{ support_cases : "分類"
+    support_cases ||--o{ case_handovers : "担当の引き継ぎ"
+    companies |o--o{ system_logs : "ログ"
+
+    calls {
+        text call_id PK
+        text company_code FK
+        text primary_category_code FK
+        text channel "ai / manual"
+    }
+    escalations {
+        int escalation_id PK
+        text call_id FK
+    }
+    manual_call_records {
+        text call_id PK,FK
+        int faq_id FK
+        text outcome
+    }
+    unanswered_questions {
+        int id PK
+        text call_id FK
+        text status "open / promoted / dismissed"
+        int promoted_faq_id "FAQ化したときのID"
+    }
+    faq_entries {
+        int faq_id PK
+        text company_code FK
+        text category_code FK
+        text status "draft / published"
+    }
+    faq_questions {
+        int question_id PK
+        int faq_id FK
+    }
+    response_settings {
+        text company_code PK,FK
+        int max_ai_turns
+    }
+    support_cases {
+        text case_id PK
+        text company_code FK
+    }
+    case_handovers {
+        int handover_id PK
+        text case_id FK
+    }
+    system_logs {
+        int log_id PK
+        text company_code FK "NULL可"
+    }
+```
+
+`unanswered_questions.promoted_faq_id` は外部キー制約を付けず、FAQ 化したときの `faq_entries.faq_id` を記録するだけにしています。
+
 ## 技術スタック
 
 | 項目 | 内容 |
